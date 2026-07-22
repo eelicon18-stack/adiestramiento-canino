@@ -1,0 +1,6 @@
+{
+  "name": "BarkAI",
+  "description": "Planes de adiestramiento y modificación de conducta canina en 7 días con IA y refuerzo positivo",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
