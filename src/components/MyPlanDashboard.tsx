@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
+import { User } from 'firebase/auth';
 import { DogPlan, DayPlan } from '../types';
+import { getAccessToken } from '../lib/firebase';
+import { exportPlanToDrive, sendPlanViaGmail } from '../lib/googleWorkspace';
 
 interface MyPlanDashboardProps {
   plan: DogPlan;
   onUpdatePlan: (updatedPlan: DogPlan) => void;
   onOpenChat: () => void;
   onRegeneratePlan?: () => void;
+  user?: User | null;
+  onLogin?: () => void;
+  onSaveToFirebase?: () => Promise<void>;
 }
 
 export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
@@ -13,13 +19,29 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
   onUpdatePlan,
   onOpenChat,
   onRegeneratePlan,
+  user,
+  onLogin,
+  onSaveToFirebase,
 }) => {
   const [selectedDayNumber, setSelectedDayNumber] = useState<number>(
     plan.days.find((d) => d.status === 'in_progress')?.dayNumber || 2
   );
   const [completedSteps, setCompletedSteps] = useState<Record<string, boolean>>({});
-  const [isTimerRunning, setIsTimerRunning] = useState<boolean>(false);
-  const [timerSeconds, setTimerSeconds] = useState<number>(600); // 10 mins
+
+  // Google Workspace modal states
+  const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
+  const [isExportingDrive, setIsExportingDrive] = useState(false);
+  const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
+
+  const [isGmailModalOpen, setIsGmailModalOpen] = useState(false);
+  const [isSendingGmail, setIsSendingGmail] = useState(false);
+  const [gmailRecipient, setGmailRecipient] = useState(user?.email || '');
+  const [gmailNote, setGmailNote] = useState('');
+  const [gmailSuccess, setGmailSuccess] = useState(false);
+
+  const [isSyncingFirebase, setIsSyncingFirebase] = useState(false);
+  const [firebaseSyncSuccess, setFirebaseSyncSuccess] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Toggle step checklist
   const toggleStep = (dayNum: number, stepIndex: number) => {
@@ -38,7 +60,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
           day.status === 'completed' ? 'in_progress' : 'completed';
         return { ...day, status: newStatus };
       }
-      // If completed current day, automatically set next day to in_progress if locked
       if (day.dayNumber === dayNum + 1 && day.status === 'locked') {
         return { ...day, status: 'in_progress' as const };
       }
@@ -51,7 +72,71 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
     });
   };
 
-  const activeDay = plan.days.find((d) => d.dayNumber === selectedDayNumber) || plan.days[0];
+  // Google Drive Export Handler
+  const handleConfirmDriveExport = async () => {
+    const token = getAccessToken();
+    if (!token) {
+      setActionError('Debes iniciar sesión con tu cuenta de Google para exportar a Drive.');
+      if (onLogin) onLogin();
+      return;
+    }
+
+    setIsExportingDrive(true);
+    setActionError(null);
+    try {
+      const res = await exportPlanToDrive(token, plan);
+      setDriveSuccessUrl(res.webViewLink || 'https://drive.google.com');
+    } catch (err: any) {
+      console.error('Error exportando a Drive:', err);
+      setActionError(err.message || 'Error al exportar el plan a Google Drive');
+    } finally {
+      setIsExportingDrive(false);
+    }
+  };
+
+  // Gmail Send Handler
+  const handleConfirmGmailSend = async () => {
+    const token = getAccessToken();
+    if (!token) {
+      setActionError('Debes iniciar sesión con tu cuenta de Google para enviar por Gmail.');
+      if (onLogin) onLogin();
+      return;
+    }
+
+    if (!gmailRecipient) {
+      setActionError('Por favor ingresa un correo electrónico de destino.');
+      return;
+    }
+
+    setIsSendingGmail(true);
+    setActionError(null);
+    try {
+      await sendPlanViaGmail(token, gmailRecipient, plan, gmailNote);
+      setGmailSuccess(true);
+    } catch (err: any) {
+      console.error('Error enviando correo por Gmail:', err);
+      setActionError(err.message || 'Error al enviar el correo por Gmail');
+    } finally {
+      setIsSendingGmail(false);
+    }
+  };
+
+  // Firebase Save Handler
+  const handleSaveFirebase = async () => {
+    if (!onSaveToFirebase) return;
+    setIsSyncingFirebase(true);
+    try {
+      await onSaveToFirebase();
+      setFirebaseSyncSuccess(true);
+      setTimeout(() => setFirebaseSyncSuccess(false), 3000);
+    } catch (err: any) {
+      console.error('Error guardando en Firebase:', err);
+      setActionError('Error guardando plan en Firebase');
+    } finally {
+      setIsSyncingFirebase(false);
+    }
+  };
+
   const completedCount = plan.days.filter((d) => d.status === 'completed').length;
   const progressPercent = Math.round((completedCount / 7) * 100);
 
@@ -69,15 +154,70 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
             </p>
           </div>
 
-          {onRegeneratePlan && (
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            {onRegeneratePlan && (
+              <button
+                onClick={onRegeneratePlan}
+                className="bg-[#e4e2e1] hover:bg-[#f28c28] hover:text-white text-[#554336] px-3 py-2 rounded-xl text-xs font-['Montserrat'] font-semibold transition-all flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-[16px]">refresh</span>
+                <span>Regenerar con IA</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Integration Bar (Drive, Gmail, Firebase Cloud) */}
+        <div className="bg-white p-4 rounded-2xl border border-[#dbc2b0]/50 shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[#3b6934] text-[20px]">cloud_sync</span>
+            <span className="font-['Montserrat'] text-xs font-bold text-[#1b1c1c]">
+              Integraciones Google Workspace & Firebase:
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Google Drive Export Button */}
             <button
-              onClick={onRegeneratePlan}
-              className="self-start md:self-auto bg-[#e4e2e1] hover:bg-[#f28c28] hover:text-white text-[#554336] px-3.5 py-2 rounded-xl text-xs font-['Montserrat'] font-semibold transition-all flex items-center gap-1.5"
+              onClick={() => {
+                setDriveSuccessUrl(null);
+                setActionError(null);
+                setIsDriveModalOpen(true);
+              }}
+              className="bg-[#f0eded] hover:bg-[#ffdcc3] text-[#914d00] border border-[#dbc2b0]/60 px-3 py-1.5 rounded-xl font-['Montserrat'] text-xs font-semibold transition-all flex items-center gap-1.5"
             >
-              <span className="material-symbols-outlined text-[16px]">refresh</span>
-              <span>Regenerar con IA</span>
+              <span className="material-symbols-outlined text-[16px] text-[#4285F4]">add_to_drive</span>
+              <span>Guardar en Drive</span>
             </button>
-          )}
+
+            {/* Gmail Send Button */}
+            <button
+              onClick={() => {
+                setGmailSuccess(false);
+                setActionError(null);
+                if (user?.email) setGmailRecipient(user.email);
+                setIsGmailModalOpen(true);
+              }}
+              className="bg-[#f0eded] hover:bg-[#ffdcc3] text-[#914d00] border border-[#dbc2b0]/60 px-3 py-1.5 rounded-xl font-['Montserrat'] text-xs font-semibold transition-all flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[16px] text-[#EA4335]">mail</span>
+              <span>Enviar por Gmail</span>
+            </button>
+
+            {/* Firebase Save Button */}
+            {user && (
+              <button
+                onClick={handleSaveFirebase}
+                disabled={isSyncingFirebase}
+                className="bg-[#3b6934] hover:bg-[#2d5228] text-white px-3 py-1.5 rounded-xl font-['Montserrat'] text-xs font-semibold transition-all flex items-center gap-1.5 shadow-2xs"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  {firebaseSyncSuccess ? 'check_circle' : 'cloud_upload'}
+                </span>
+                <span>{firebaseSyncSuccess ? '¡Guardado!' : 'Sincronizar Cloud'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -95,7 +235,7 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
         </div>
       </section>
 
-      {/* 7-Day Plan Progression Bar (Desktop Context) */}
+      {/* 7-Day Plan Progression Bar */}
       <div className="hidden md:flex items-center justify-between px-4 py-3 bg-white rounded-2xl border border-[#dbc2b0]/40 shadow-xs">
         {plan.days.map((day, idx) => {
           const isCompleted = day.status === 'completed';
@@ -165,7 +305,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
 
           return (
             <div key={day.dayNumber} className="day-connector relative flex gap-4 items-start">
-              {/* Timeline Icon */}
               <button
                 onClick={() => setSelectedDayNumber(day.dayNumber)}
                 className="focus:outline-none"
@@ -185,7 +324,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
                 )}
               </button>
 
-              {/* Day Details Box */}
               <div
                 className={`flex-grow p-6 rounded-2xl border transition-all ${
                   isCompleted
@@ -226,7 +364,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
                   {day.description}
                 </p>
 
-                {/* Steps Checklist */}
                 {!isLocked && (
                   <div className="space-y-2 mb-4 bg-white/80 p-4 rounded-xl border border-[#dbc2b0]/30">
                     <h4 className="font-['Montserrat'] text-xs font-bold text-[#1b1c1c] uppercase tracking-wider mb-2">
@@ -260,7 +397,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
                   </div>
                 )}
 
-                {/* Expert Tip */}
                 {!isLocked && day.tip && (
                   <div className="p-3.5 bg-[#fbf9f8] rounded-xl flex items-start gap-2.5 border border-[#dbc2b0]/30 mb-4">
                     <span className="material-symbols-outlined text-[#3b6934] text-[20px] mt-0.5">
@@ -272,7 +408,6 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
                   </div>
                 )}
 
-                {/* Action Controls */}
                 <div className="flex flex-wrap gap-3 items-center pt-1">
                   <button
                     onClick={() => handleToggleDayComplete(day.dayNumber)}
@@ -327,6 +462,172 @@ export const MyPlanDashboard: React.FC<MyPlanDashboardProps> = ({
           </button>
         </div>
       </aside>
+
+      {/* Google Drive Export Confirmation Modal */}
+      {isDriveModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex justify-between items-center border-b border-[#f0eded] pb-3">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[#4285F4] text-[24px]">add_to_drive</span>
+                <h3 className="font-['Montserrat'] text-base font-bold text-[#1b1c1c]">
+                  Confirmar Exportación a Google Drive
+                </h3>
+              </div>
+              <button
+                onClick={() => setIsDriveModalOpen(false)}
+                className="text-[#554336] hover:text-[#1b1c1c]"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <p className="font-['Inter'] text-xs text-[#554336] leading-relaxed">
+              ¿Deseas guardar el plan de adiestramiento de 7 días de <strong>{plan.dogName}</strong> en tu unidad de Google Drive?
+              Se creará el archivo <code>BarkAI_Plan_{plan.dogName}.txt</code>.
+            </p>
+
+            {actionError && (
+              <div className="p-3 bg-red-50 text-red-700 rounded-xl text-xs font-['Inter']">
+                {actionError}
+              </div>
+            )}
+
+            {driveSuccessUrl ? (
+              <div className="p-4 bg-emerald-50 rounded-xl space-y-2 border border-emerald-200">
+                <p className="font-['Inter'] text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                  ¡Guardado con éxito en Google Drive!
+                </p>
+                <a
+                  href={driveSuccessUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-['Montserrat'] font-bold text-[#4285F4] hover:underline"
+                >
+                  <span>Abrir archivo en Google Drive</span>
+                  <span className="material-symbols-outlined text-[14px]">open_in_new</span>
+                </a>
+              </div>
+            ) : (
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => setIsDriveModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-[#dbc2b0] font-['Inter'] text-xs font-semibold text-[#554336] hover:bg-[#f6f3f2]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleConfirmDriveExport}
+                  disabled={isExportingDrive}
+                  className="flex-1 py-2.5 rounded-xl bg-[#4285F4] hover:bg-[#3367d6] text-white font-['Montserrat'] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                >
+                  {isExportingDrive ? (
+                    <span>Guardando...</span>
+                  ) : (
+                    <>
+                      <span className="material-symbols-outlined text-[16px]">cloud_upload</span>
+                      <span>Confirmar y Guardar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Gmail Send Confirmation Modal */}
+      {isGmailModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex justify-between items-center border-b border-[#f0eded] pb-3">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[#EA4335] text-[24px]">mail</span>
+                <h3 className="font-['Montserrat'] text-base font-bold text-[#1b1c1c]">
+                  Confirmar Envío por Gmail
+                </h3>
+              </div>
+              <button
+                onClick={() => setIsGmailModalOpen(false)}
+                className="text-[#554336] hover:text-[#1b1c1c]"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <p className="font-['Inter'] text-xs text-[#554336] leading-relaxed">
+              ¿Deseas enviar por Gmail el plan de adiestramiento de 7 días de <strong>{plan.dogName}</strong>?
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-['Inter'] font-semibold text-[#554336] mb-1">
+                  Correo del Destinatario:
+                </label>
+                <input
+                  type="email"
+                  value={gmailRecipient}
+                  onChange={(e) => setGmailRecipient(e.target.value)}
+                  placeholder="ejemplo@correo.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0] text-xs font-['Inter'] outline-none focus:border-[#3b6934]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-['Inter'] font-semibold text-[#554336] mb-1">
+                  Nota Adicional (Opcional):
+                </label>
+                <textarea
+                  value={gmailNote}
+                  onChange={(e) => setGmailNote(e.target.value)}
+                  placeholder="Ejemplo: ¡Aquí tienes el plan que creé para nuestro perro!"
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-[#dbc2b0] text-xs font-['Inter'] outline-none focus:border-[#3b6934] resize-none"
+                />
+              </div>
+            </div>
+
+            {actionError && (
+              <div className="p-3 bg-red-50 text-red-700 rounded-xl text-xs font-['Inter']">
+                {actionError}
+              </div>
+            )}
+
+            {gmailSuccess ? (
+              <div className="p-4 bg-emerald-50 rounded-xl space-y-1 border border-emerald-200">
+                <p className="font-['Inter'] text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                  ¡Correo enviado exitosamente a {gmailRecipient}!
+                </p>
+              </div>
+            ) : (
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => setIsGmailModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-[#dbc2b0] font-['Inter'] text-xs font-semibold text-[#554336] hover:bg-[#f6f3f2]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleConfirmGmailSend}
+                  disabled={isSendingGmail}
+                  className="flex-1 py-2.5 rounded-xl bg-[#EA4335] hover:bg-[#d93025] text-white font-['Montserrat'] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                >
+                  {isSendingGmail ? (
+                    <span>Enviando...</span>
+                  ) : (
+                    <>
+                      <span className="material-symbols-outlined text-[16px]">send</span>
+                      <span>Confirmar y Enviar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 };

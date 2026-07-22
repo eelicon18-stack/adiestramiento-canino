@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { User } from 'firebase/auth';
 import { AppView, DogPlan, DogProfile } from './types';
 import { defaultMaxPlan } from './data/mockData';
 import { Header } from './components/Header';
@@ -10,6 +11,14 @@ import { PaymentModal } from './components/PaymentModal';
 import { MyPlanDashboard } from './components/MyPlanDashboard';
 import { ProgressView } from './components/ProgressView';
 import { AIChatModal } from './components/AIChatModal';
+import {
+  initAuth,
+  googleSignIn,
+  logout,
+  saveDogPlanToFirestore,
+  saveDogProfileToFirestore,
+  getUserPlansFromFirestore,
+} from './lib/firebase';
 
 export default function App() {
   const [currentView, setCurrentView] = useState<AppView>('landing');
@@ -24,6 +33,60 @@ export default function App() {
   const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState<boolean>(false);
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  // Initialize Auth Listener & fetch saved Firestore plan if logged in
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      async (authUser) => {
+        setUser(authUser);
+        try {
+          const plans = await getUserPlansFromFirestore(authUser.uid);
+          if (plans && plans.length > 0) {
+            setPlan(plans[0]);
+            setHasPlan(true);
+          }
+        } catch (e) {
+          console.error('Error cargando planes de Firestore:', e);
+        }
+      },
+      () => {
+        setUser(null);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleGoogleLogin = async () => {
+    try {
+      const result = await googleSignIn();
+      if (result) {
+        setUser(result.user);
+        // Save current dog profile & plan if existing
+        if (result.user.uid && plan) {
+          await saveDogProfileToFirestore(result.user.uid, dogProfile);
+          await saveDogPlanToFirestore(result.user.uid, plan);
+        }
+      }
+    } catch (err) {
+      console.error('Error iniciación sesión con Google:', err);
+    }
+  };
+
+  const handleGoogleLogout = async () => {
+    await logout();
+    setUser(null);
+  };
+
+  // Manual save to Firestore
+  const handleSaveToFirebase = async () => {
+    if (!user) {
+      await handleGoogleLogin();
+      return;
+    }
+    await saveDogProfileToFirestore(user.uid, dogProfile);
+    await saveDogPlanToFirestore(user.uid, plan);
+  };
 
   // Trigger Questionnaire submit -> goes to Payment Step
   const handleQuestionnaireSubmit = (profile: DogProfile) => {
@@ -51,10 +114,14 @@ export default function App() {
       if (data.success && data.plan) {
         setPlan(data.plan);
         setHasPlan(true);
+
+        if (user) {
+          await saveDogProfileToFirestore(user.uid, dogProfile);
+          await saveDogPlanToFirestore(user.uid, data.plan);
+        }
       }
     } catch (err) {
       console.error('Failed to generate plan via API, using fallback:', err);
-      // Keep plan state as valid
       setHasPlan(true);
     } finally {
       setIsProcessingPayment(false);
@@ -82,6 +149,9 @@ export default function App() {
       const data = await response.json();
       if (data.success && data.plan) {
         setPlan(data.plan);
+        if (user) {
+          await saveDogPlanToFirestore(user.uid, data.plan);
+        }
       }
     } catch (err) {
       console.error('Error regenerating plan:', err);
@@ -98,6 +168,9 @@ export default function App() {
         setCurrentView={setCurrentView}
         hasPlan={hasPlan}
         dogName={dogProfile.name}
+        user={user}
+        onLogin={handleGoogleLogin}
+        onLogout={handleGoogleLogout}
       />
 
       {/* Main View Router */}
@@ -134,9 +207,17 @@ export default function App() {
         {currentView === 'my-plan' && (
           <MyPlanDashboard
             plan={plan}
-            onUpdatePlan={setPlan}
+            onUpdatePlan={(updatedPlan) => {
+              setPlan(updatedPlan);
+              if (user) {
+                saveDogPlanToFirestore(user.uid, updatedPlan);
+              }
+            }}
             onOpenChat={() => setIsChatOpen(true)}
             onRegeneratePlan={handleRegeneratePlan}
+            user={user}
+            onLogin={handleGoogleLogin}
+            onSaveToFirebase={handleSaveToFirebase}
           />
         )}
 
@@ -144,6 +225,7 @@ export default function App() {
           <ProgressView
             plan={plan}
             onOpenChat={() => setIsChatOpen(true)}
+            user={user}
           />
         )}
       </div>

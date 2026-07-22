@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { User } from 'firebase/auth';
 import { DogPlan } from '../types';
+import { addJournalEntryToFirestore, getUserJournalFromFirestore } from '../lib/firebase';
 
 interface ProgressViewProps {
   plan: DogPlan;
   onOpenChat: () => void;
+  user?: User | null;
 }
 
-export const ProgressView: React.FC<ProgressViewProps> = ({ plan, onOpenChat }) => {
+export const ProgressView: React.FC<ProgressViewProps> = ({ plan, onOpenChat, user }) => {
   const [journalText, setJournalText] = useState('');
   const [journalEntries, setJournalEntries] = useState<
     Array<{ date: string; text: string; mood: string }>
@@ -18,21 +21,45 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ plan, onOpenChat }) 
     },
   ]);
 
+  // Load user journal from Firestore if logged in
+  useEffect(() => {
+    if (user?.uid) {
+      getUserJournalFromFirestore(user.uid).then((entries) => {
+        if (entries && entries.length > 0) {
+          setJournalEntries(entries);
+        }
+      });
+    }
+  }, [user]);
+
   const completedCount = plan.days.filter((d) => d.status === 'completed').length;
   const progressPercent = Math.round((completedCount / 7) * 100);
 
-  const handleAddJournal = (e: React.FormEvent) => {
+  const handleAddJournal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!journalText.trim()) return;
-    setJournalEntries([
-      {
-        date: 'Hoy',
-        text: journalText.trim(),
-        mood: '🌟 Muy Positivo',
-      },
-      ...journalEntries,
-    ]);
+
+    const newEntry = {
+      date: 'Hoy',
+      text: journalText.trim(),
+      mood: '🌟 Muy Positivo',
+    };
+
+    setJournalEntries([newEntry, ...journalEntries]);
     setJournalText('');
+
+    if (user?.uid) {
+      try {
+        await addJournalEntryToFirestore(
+          user.uid,
+          plan.dogName,
+          newEntry.text,
+          newEntry.mood
+        );
+      } catch (err) {
+        console.error('Error guardando diario en Firestore:', err);
+      }
+    }
   };
 
   return (
